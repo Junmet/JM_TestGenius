@@ -16,6 +16,7 @@ def build_task_summary(
     result: PipelineResult,
     config: PipelineConfig,
     log_file: Path | None = None,
+    source_load: dict[str, Any] | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     exports = sorted(config.export_formats) if config.export_formats else []
@@ -49,6 +50,14 @@ def build_task_summary(
         "usage": result.usage.token_comparison_dict(),
         "outcomes": outcomes,
         "log_file": str(log_file.resolve()) if log_file else None,
+        "source_load": source_load
+        or {
+            "total_sources": result.total_files,
+            "succeeded": result.success_count,
+            "failed": result.fail_count,
+            "skipped": 0,
+            "failures": [],
+        },
     }
     if extra:
         body["extra"] = extra

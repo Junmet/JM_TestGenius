@@ -4,7 +4,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from langchain_openai import ChatOpenAI
 
@@ -105,6 +105,10 @@ def run_pipeline(
     config: PipelineConfig,
     usage: UsageTracker | None = None,
     progress_callback: ProgressCallback | None = None,
+    generate_outline_fn: Callable[..., OutlineResult] = generate_outline,
+    generate_cases_batch_fn: Callable[..., Any] = generate_cases_batch,
+    write_outputs_fn: Callable[..., list[Path]] = write_outputs,
+    check_usage_budget_fn: Callable[[UsageTracker, int | None], None] = check_usage_budget,
 ) -> PipelineResult:
     """
     核心生成流水线：解析 → 大纲 → 分批用例 → 写出。
@@ -150,7 +154,7 @@ def run_pipeline(
                     cfg.model,
                 )
                 doc_for_outline = full_text
-                outline = generate_outline(
+                outline = generate_outline_fn(
                     cfg=cfg,
                     llm=llm,
                     source_name=path.name,
@@ -160,7 +164,12 @@ def run_pipeline(
                 )
             elif config.chunked_outline:
                 overlap = max(0, config.outline_chunk_overlap)
-                segs = slice_segments(full_text, config.max_chars, overlap)
+                segs = slice_segments(
+                    full_text,
+                    config.max_chars,
+                    overlap,
+                    prefer_semantic=True,
+                )
                 logger.info(
                     "长文档分段大纲：%s 类型=%s 全文=%d 字 段长=%d 重叠=%d 共 %d 段",
                     path.name,
@@ -192,7 +201,7 @@ def run_pipeline(
                         f"字符半开区间=[{start},{end})，本段长度 {end - start}。"
                         f"请仅根据本段正文提炼大纲与测试点，勿编造本段未出现的功能。]\n\n"
                     )
-                    o = generate_outline(
+                    o = generate_outline_fn(
                         cfg=cfg,
                         llm=llm,
                         source_name=f"{path.name} [段{idx}/{len(segs)}]",
@@ -201,7 +210,7 @@ def run_pipeline(
                         sleep_after_call=config.sleep_after_call,
                     )
                     parts.append(o)
-                    check_usage_budget(usage, config.max_total_tokens)
+                    check_usage_budget_fn(usage, config.max_total_tokens)
                 outline = merge_outline_results(parts, final_source_name=path.name)
                 logger.info(
                     "分段大纲已合并：%s 合并后测试点=%d",
@@ -218,7 +227,7 @@ def run_pipeline(
                     cfg.provider,
                     cfg.model,
                 )
-                outline = generate_outline(
+                outline = generate_outline_fn(
                     cfg=cfg,
                     llm=llm,
                     source_name=path.name,
@@ -226,7 +235,7 @@ def run_pipeline(
                     usage=usage,
                     sleep_after_call=config.sleep_after_call,
                 )
-            check_usage_budget(usage, config.max_total_tokens)
+            check_usage_budget_fn(usage, config.max_total_tokens)
 
             logger.info(
                 "分批生成用例：目标=%d 每批=%d 文件=%s",
@@ -252,7 +261,7 @@ def run_pipeline(
                 and outline.test_points
                 and total_batches < max_batches_limit
             ):
-                check_usage_budget(usage, config.max_total_tokens)
+                check_usage_budget_fn(usage, config.max_total_tokens)
                 test_point = outline.test_points[tp_idx % len(outline.test_points)]
                 tp_idx += 1
                 remaining = config.max_cases - len(all_cases)
@@ -265,7 +274,7 @@ def run_pipeline(
                     len(all_cases),
                     test_point,
                 )
-                batch = generate_cases_batch(
+                batch = generate_cases_batch_fn(
                     cfg=cfg,
                     llm=llm,
                     source_name=path.name,
@@ -276,7 +285,7 @@ def run_pipeline(
                     usage=usage,
                     sleep_after_call=config.sleep_after_call,
                 )
-                check_usage_budget(usage, config.max_total_tokens)
+                check_usage_budget_fn(usage, config.max_total_tokens)
 
                 new_count = 0
                 batch_candidates = len(batch.test_cases or [])
@@ -355,7 +364,7 @@ def run_pipeline(
             result = result.model_copy(update={"source_name": path.name})
 
             logger.info("写入输出文件：%s", path.name)
-            out_paths = write_outputs(
+            out_paths = write_outputs_fn(
                 result,
                 config.output_dir,
                 export_formats=config.export_formats,

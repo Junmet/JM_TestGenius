@@ -10,11 +10,58 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import httpx
 
 logger = logging.getLogger(__name__)
+@dataclass(frozen=True)
+class RemoteFetchError(RuntimeError):
+    """远程来源拉取失败（带结构化错误类型）。"""
+
+    source: str
+    error_kind: str
+    message: str
+
+    def __str__(self) -> str:
+        return self.message
+
+
+def _normalize_remote_error(source: str, exc: Exception) -> RemoteFetchError:
+    if isinstance(exc, RemoteFetchError):
+        return exc
+    if isinstance(exc, httpx.TimeoutException):
+        return RemoteFetchError(source=source, error_kind="timeout", message=str(exc) or "远程请求超时")
+    if isinstance(exc, (httpx.ConnectError, httpx.NetworkError)):
+        return RemoteFetchError(source=source, error_kind="connection", message=str(exc) or "远程网络连接失败")
+
+    msg = str(exc) or exc.__class__.__name__
+    low = msg.lower()
+    if "1770032" in low or "permission" in low or "forbidden" in low:
+        kind = "permission"
+    elif "1770033" in low or "too long" in low or "size" in low:
+        kind = "length"
+    elif "99991400" in low or "rate" in low or "限频" in low:
+        kind = "rate_limit"
+    elif "api key" in low or "unauthorized" in low or "auth" in low:
+        kind = "auth"
+    elif "empty" in low or "为空" in low:
+        kind = "empty"
+    elif "无法解析" in low or "非 url" in low:
+        kind = "invalid_input"
+    else:
+        kind = "other"
+    return RemoteFetchError(source=source, error_kind=kind, message=msg)
+
+
+def _run_remote_fetch(source: str, fn) -> tuple[str, str]:
+    try:
+        return fn()
+    except Exception as exc:
+        raise _normalize_remote_error(source, exc) from exc
+
+
 
 try:
     import trafilatura
@@ -307,34 +354,39 @@ def resolve_remote_line(line: str, *, timeout: float = 60.0) -> tuple[str, str]:
     """
     raw = line.strip()
     if not raw or raw.startswith("#"):
-        raise ValueError("空行")
+        raise RemoteFetchError(source=line, error_kind="invalid_input", message="空行")
     lower = raw.lower()
     if lower.startswith("confluence:"):
-        return fetch_confluence_page(raw.split(":", 1)[1].strip(), timeout=timeout)
+        payload = raw.split(":", 1)[1].strip()
+        return _run_remote_fetch(raw, lambda: fetch_confluence_page(payload, timeout=timeout))
     if lower.startswith("feishu:"):
         payload = raw.split(":", 1)[1].strip()
         if "/wiki/" in payload.lower():
-            return fetch_feishu_wiki_node(payload, timeout=timeout)
-        return fetch_feishu_docx(payload, timeout=timeout)
+            return _run_remote_fetch(raw, lambda: fetch_feishu_wiki_node(payload, timeout=timeout))
+        return _run_remote_fetch(raw, lambda: fetch_feishu_docx(payload, timeout=timeout))
 
     if not raw.startswith(("http://", "https://")):
-        raise ValueError(f"非 URL 行（可用 confluence:/feishu: 前缀）：{raw[:80]}")
+        raise RemoteFetchError(
+            source=line,
+            error_kind="invalid_input",
+            message=f"非 URL 行（可用 confluence:/feishu: 前缀）：{raw[:80]}",
+        )
 
     if "atlassian.net" in lower and "/wiki/" in lower:
         _load_dotenv()
         if (os.getenv("CONFLUENCE_EMAIL") or "").strip() and (
             os.getenv("CONFLUENCE_API_TOKEN") or os.getenv("CONFLUENCE_PAT") or ""
         ).strip():
-            return fetch_confluence_page(raw, timeout=timeout)
+            return _run_remote_fetch(raw, lambda: fetch_confluence_page(raw, timeout=timeout))
 
     if "feishu.cn" in lower and "/wiki/" in lower:
         _load_dotenv()
         if (os.getenv("FEISHU_APP_ID") or "").strip():
-            return fetch_feishu_wiki_node(raw, timeout=timeout)
+            return _run_remote_fetch(raw, lambda: fetch_feishu_wiki_node(raw, timeout=timeout))
 
     if "feishu.cn" in lower and "/docx/" in lower:
         _load_dotenv()
         if (os.getenv("FEISHU_APP_ID") or "").strip():
-            return fetch_feishu_docx(raw, timeout=timeout)
+            return _run_remote_fetch(raw, lambda: fetch_feishu_docx(raw, timeout=timeout))
 
-    return fetch_http_page(raw, timeout=timeout)
+    return _run_remote_fetch(raw, lambda: fetch_http_page(raw, timeout=timeout))

@@ -69,11 +69,12 @@ def main() -> int:
         return 0
 
     try:
-        documents = collect_parsed_documents(
+        collected = collect_parsed_documents(
             local_files=files,
             url_lines=url_lines,
             encoding=args.encoding,
         )
+        documents = collected.parsed_docs
     except Exception as e:
         logger.exception("加载需求失败")
         console.print(f"[red]{e}[/red]")
@@ -112,6 +113,12 @@ def main() -> int:
         f"[bold]任务[/bold] [cyan]{len(documents)}[/cyan] 个来源（本地 {len(files)} + 远程 {len(url_lines)}）"
         f" → [cyan]{output_dir}[/cyan]"
     )
+    load_failed = [o for o in collected.source_outcomes if not o.ok]
+    if load_failed:
+        console.print(
+            f"[yellow]来源加载部分失败：成功 {len(collected.source_outcomes) - len(load_failed)}，"
+            f"失败 {len(load_failed)}（详情见日志与 TASK_SUMMARY）[/yellow]"
+        )
 
     result = run_pipeline(
         documents=documents,
@@ -180,7 +187,28 @@ def main() -> int:
         cmp["reported_minus_char_div4"],
     )
 
-    ts = build_task_summary(result=result, config=pcfg, log_file=log_file)
+    source_failures = [
+        {
+            "source": o.source,
+            "source_type": o.source_type,
+            "error_kind": o.error_kind,
+            "message": o.message,
+        }
+        for o in collected.source_outcomes
+        if not o.ok
+    ]
+    ts = build_task_summary(
+        result=result,
+        config=pcfg,
+        log_file=log_file,
+        source_load={
+            "total_sources": len(collected.source_outcomes),
+            "succeeded": len([o for o in collected.source_outcomes if o.ok]),
+            "failed": len(source_failures),
+            "skipped": 0,
+            "failures": source_failures,
+        },
+    )
     log_task_summary_line(logger, ts)
     if args.task_summary_json:
         write_task_summary_json(Path(args.task_summary_json).resolve(), ts)

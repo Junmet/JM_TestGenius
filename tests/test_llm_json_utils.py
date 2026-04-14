@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 from pathlib import Path
 import sys
 
@@ -6,8 +7,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import json
-
-import pytest
 
 from src.llm import (
     _safe_json_loads,

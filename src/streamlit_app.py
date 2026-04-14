@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 """
 本地 Web UI：选择输入/输出目录、查看进度、预览用例表。
 
@@ -317,11 +318,12 @@ def main() -> None:
                 try:
                     status.markdown("**进度** 正在拉取远程需求并解析本地文件…")
                     progress.progress(0.02)
-                    documents = collect_parsed_documents(
+                    collected = collect_parsed_documents(
                         local_files=files,
                         url_lines=url_lines,
                         encoding=encoding,
                     )
+                    documents = collected.parsed_docs
                 except Exception as e:
                     logger.exception("加载需求失败")
                     progress.progress(0.0)
@@ -329,10 +331,16 @@ def main() -> None:
                     st.error(f"加载需求失败：{e}")
                 else:
                     n_total = len(documents)
+                    load_failed = [o for o in collected.source_outcomes if not o.ok]
                     summary_bar.info(
                         f"**任务** {n_total} 个来源（本地 **{len(files)}** + 远程 **{len(url_lines)}**）"
                         f" → `{out}`（与命令行汇总行一致）"
                     )
+                    if load_failed:
+                        st.warning(
+                            f"来源加载部分失败：成功 {len(collected.source_outcomes) - len(load_failed)}，"
+                            f"失败 {len(load_failed)}。本次将继续处理可用来源。"
+                        )
                     try:
                         cfg, llm = init_llm_from_env(None)
                     except Exception as e:
@@ -397,7 +405,28 @@ def main() -> None:
                                 cmp["sum_reported_total_tokens"],
                                 cmp["reported_minus_char_div4"],
                             )
-                            ts = build_task_summary(result=result, config=pcfg, log_file=log_file)
+                            source_failures = [
+                                {
+                                    "source": o.source,
+                                    "source_type": o.source_type,
+                                    "error_kind": o.error_kind,
+                                    "message": o.message,
+                                }
+                                for o in collected.source_outcomes
+                                if not o.ok
+                            ]
+                            ts = build_task_summary(
+                                result=result,
+                                config=pcfg,
+                                log_file=log_file,
+                                source_load={
+                                    "total_sources": len(collected.source_outcomes),
+                                    "succeeded": len([o for o in collected.source_outcomes if o.ok]),
+                                    "failed": len(source_failures),
+                                    "skipped": 0,
+                                    "failures": source_failures,
+                                },
+                            )
                             log_task_summary_line(logger, ts)
                             tsp = (task_summary_json or "").strip()
                             if tsp:

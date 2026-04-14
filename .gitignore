@@ -27,6 +27,8 @@ log/
 # 文档
 docs/
 
+urls.txt
+
 # IDE
 .idea/
 .vscode/
